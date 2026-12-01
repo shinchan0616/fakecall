@@ -1,0 +1,318 @@
+name: Build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Create project
+        run: |
+          D=app/src/main/java/com/example/fakecall
+          mkdir -p $D
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "FakeCall"
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          echo "org.gradle.jvmargs=-Xmx2g" > gradle.properties
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.example.fakecall'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.fakecall'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
+              <application android:label="Fake Call" android:theme="@android:style/Theme.DeviceDefault.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <receiver android:name=".AlarmReceiver" android:exported="false"/>
+                  <service android:name=".FakeConnectionService" android:exported="true"
+                      android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.telecom.ConnectionService"/>
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > $D/FakeAccount.java <<'EOF'
+          package com.example.fakecall;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.telecom.PhoneAccount;
+          import android.telecom.PhoneAccountHandle;
+          import android.telecom.TelecomManager;
+          public class FakeAccount {
+              static PhoneAccountHandle handle(Context c) {
+                  return new PhoneAccountHandle(new ComponentName(c, FakeConnectionService.class), "fakecall");
+              }
+              static void register(Context c, String label) {
+                  TelecomManager tm = (TelecomManager) c.getSystemService(Context.TELECOM_SERVICE);
+                  PhoneAccount a = PhoneAccount.builder(handle(c), label)
+                      .setCapabilities(PhoneAccount.CAPABILITY_CALL_PROVIDER)
+                      .addSupportedUriScheme(PhoneAccount.SCHEME_TEL)
+                      .setShortDescription(label)
+                      .build();
+                  tm.registerPhoneAccount(a);
+              }
+          }
+          EOF
+          cat > $D/FakeConnectionService.java <<'EOF'
+          package com.example.fakecall;
+          import android.content.SharedPreferences;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.telecom.Connection;
+          import android.telecom.ConnectionRequest;
+          import android.telecom.ConnectionService;
+          import android.telecom.DisconnectCause;
+          import android.telecom.PhoneAccountHandle;
+          import android.telecom.TelecomManager;
+          public class FakeConnectionService extends ConnectionService {
+              @Override
+              public Connection onCreateIncomingConnection(PhoneAccountHandle h, ConnectionRequest r) {
+                  SharedPreferences sp = getSharedPreferences("p", MODE_PRIVATE);
+                  String name = sp.getString("pending_name", "");
+                  FakeConnection c = new FakeConnection();
+                  c.setAddress(r.getAddress(), TelecomManager.PRESENTATION_ALLOWED);
+                  if (!name.isEmpty()) c.setCallerDisplayName(name, TelecomManager.PRESENTATION_ALLOWED);
+                  c.setConnectionCapabilities(Connection.CAPABILITY_MUTE);
+                  c.setRinging();
+                  c.startMissTimer();
+                  return c;
+              }
+              static class FakeConnection extends Connection {
+                  final Handler h = new Handler(Looper.getMainLooper());
+                  final Runnable miss = new Runnable() {
+                      public void run() {
+                          setDisconnected(new DisconnectCause(DisconnectCause.MISSED));
+                          destroy();
+                      }
+                  };
+                  void startMissTimer() { h.postDelayed(miss, 45000); }
+                  @Override public void onAnswer() { h.removeCallbacks(miss); setActive(); }
+                  @Override public void onAnswer(int videoState) { onAnswer(); }
+                  @Override public void onReject() {
+                      h.removeCallbacks(miss);
+                      setDisconnected(new DisconnectCause(DisconnectCause.REJECTED));
+                      destroy();
+                  }
+                  @Override public void onDisconnect() {
+                      h.removeCallbacks(miss);
+                      setDisconnected(new DisconnectCause(DisconnectCause.LOCAL));
+                      destroy();
+                  }
+              }
+          }
+          EOF
+          cat > $D/AlarmReceiver.java <<'EOF'
+          package com.example.fakecall;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.telecom.TelecomManager;
+          public class AlarmReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context c, Intent i) {
+                  String number = i.getStringExtra("number");
+                  String name = i.getStringExtra("name");
+                  SharedPreferences sp = c.getSharedPreferences("p", Context.MODE_PRIVATE);
+                  sp.edit().putString("pending_name", name == null ? "" : name).apply();
+                  try {
+                      FakeAccount.register(c, sp.getString("label", "Phone"));
+                      TelecomManager tm = (TelecomManager) c.getSystemService(Context.TELECOM_SERVICE);
+                      Bundle b = new Bundle();
+                      b.putParcelable(TelecomManager.EXTRA_INCOMING_CALL_ADDRESS, Uri.fromParts("tel", number, null));
+                      tm.addNewIncomingCall(FakeAccount.handle(c), b);
+                  } catch (Exception e) {
+                      android.util.Log.e("FakeCall", "failed", e);
+                  }
+              }
+          }
+          EOF
+          cat > $D/MainActivity.java <<'EOF'
+          package com.example.fakecall;
+          import android.app.Activity;
+          import android.app.AlarmManager;
+          import android.app.PendingIntent;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.database.Cursor;
+          import android.os.Bundle;
+          import android.provider.ContactsContract;
+          import android.text.InputType;
+          import android.widget.Button;
+          import android.widget.CheckBox;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          public class MainActivity extends Activity {
+              EditText name, number, label, custom;
+              CheckBox minimize;
+              TextView status;
+              SharedPreferences sp;
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+              EditText field(LinearLayout root, String hint, String val, int type) {
+                  EditText e = new EditText(this);
+                  e.setHint(hint);
+                  e.setText(val);
+                  e.setInputType(type);
+                  root.addView(e);
+                  return e;
+              }
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  sp = getSharedPreferences("p", MODE_PRIVATE);
+                  ScrollView sv = new ScrollView(this);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(16), dp(32), dp(16), dp(16));
+                  sv.addView(root);
+                  name = field(root, "Caller name", sp.getString("name", ""), InputType.TYPE_CLASS_TEXT);
+                  number = field(root, "Caller number", sp.getString("number", ""), InputType.TYPE_CLASS_PHONE);
+                  Button pick = new Button(this);
+                  pick.setText("Pick from contacts");
+                  pick.setOnClickListener(v -> startActivityForResult(
+                      new Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI), 1));
+                  root.addView(pick);
+                  label = field(root, "Calling account label (e.g. SIM 1)", sp.getString("label", "SIM 1"), InputType.TYPE_CLASS_TEXT);
+                  minimize = new CheckBox(this);
+                  minimize.setText("Minimize app after scheduling");
+                  minimize.setChecked(true);
+                  root.addView(minimize);
+                  TextView t = new TextView(this);
+                  t.setText("Ring in:");
+                  t.setTextSize(18);
+                  root.addView(t);
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  String[] names = {"10s", "30s", "1m", "3m", "5m"};
+                  int[] secs = {10, 30, 60, 180, 300};
+                  for (int k = 0; k < 5; k++) {
+                      final int s = secs[k];
+                      Button bt = new Button(this);
+                      bt.setText(names[k]);
+                      bt.setOnClickListener(v -> schedule(s));
+                      row.addView(bt, new LinearLayout.LayoutParams(0, -2, 1f));
+                  }
+                  root.addView(row);
+                  custom = field(root, "Custom delay in seconds", "", InputType.TYPE_CLASS_NUMBER);
+                  Button cb = new Button(this);
+                  cb.setText("Start custom timer");
+                  cb.setOnClickListener(v -> {
+                      try {
+                          schedule(Long.parseLong(custom.getText().toString().trim()));
+                      } catch (Exception e) {
+                          Toast.makeText(this, "Enter seconds", Toast.LENGTH_SHORT).show();
+                      }
+                  });
+                  root.addView(cb);
+                  status = new TextView(this);
+                  status.setPadding(0, dp(12), 0, dp(12));
+                  root.addView(status);
+                  Button acc = new Button(this);
+                  acc.setText("Open calling account settings");
+                  acc.setOnClickListener(v -> {
+                      try {
+                          startActivity(new Intent("android.telecom.action.CHANGE_PHONE_ACCOUNTS"));
+                      } catch (Exception e) {
+                          try { startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS)); } catch (Exception e2) { }
+                      }
+                  });
+                  root.addView(acc);
+                  setContentView(sv);
+              }
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (req == 1 && res == RESULT_OK && data != null) {
+                      Cursor c = getContentResolver().query(data.getData(),
+                          new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                                       ContactsContract.CommonDataKinds.Phone.NUMBER}, null, null, null);
+                      if (c != null) {
+                          if (c.moveToFirst()) {
+                              name.setText(c.getString(0));
+                              number.setText(c.getString(1));
+                          }
+                          c.close();
+                      }
+                  }
+              }
+              void schedule(long secs) {
+                  String n = number.getText().toString().trim();
+                  if (n.isEmpty()) {
+                      Toast.makeText(this, "Enter a number", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  String nm = name.getText().toString().trim();
+                  String lb = label.getText().toString().trim();
+                  if (lb.isEmpty()) lb = "Phone";
+                  sp.edit().putString("name", nm).putString("number", n).putString("label", lb).apply();
+                  try {
+                      FakeAccount.register(this, lb);
+                  } catch (Exception e) {
+                      Toast.makeText(this, "Account error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                  }
+                  long at = System.currentTimeMillis() + secs * 1000;
+                  Intent in = new Intent(this, AlarmReceiver.class).putExtra("name", nm).putExtra("number", n);
+                  PendingIntent pi = PendingIntent.getBroadcast(this, (int) (at & 0x7fffffff), in,
+                      PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  AlarmManager am = getSystemService(AlarmManager.class);
+                  try {
+                      am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+                  } catch (SecurityException e) {
+                      am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+                  }
+                  status.setText("Call scheduled in " + secs + " seconds.");
+                  if (minimize.isChecked()) moveTaskToBack(true);
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle :app:assembleDebug --no-daemon
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk \
+            --title "Fake Call build ${{ github.run_number }}" --notes "Download app-debug.apk and install it."
