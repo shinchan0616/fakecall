@@ -13,13 +13,17 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
       - name: Create project
         run: |
           D=app/src/main/java/com/example/fakecall
-          mkdir -p $D
+          R=app/src/main/res
+          mkdir -p $D $R/values $R/mipmap-anydpi-v26
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
@@ -48,12 +52,45 @@ jobs:
               }
           }
           EOF
+          cat > $R/values/colors.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#000000</color>
+          </resources>
+          EOF
+          cat > $R/values/themes.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.DeviceDefault.NoActionBar">
+                  <item name="android:windowBackground">#000000</item>
+                  <item name="android:colorBackground">#000000</item>
+                  <item name="android:statusBarColor">#000000</item>
+                  <item name="android:navigationBarColor">#000000</item>
+                  <item name="android:textColorPrimary">#FFFFFF</item>
+                  <item name="android:textColorSecondary">#9E9E9E</item>
+                  <item name="android:textColorHint">#9E9E9E</item>
+                  <item name="android:colorAccent">#FFFFFF</item>
+              </style>
+          </resources>
+          EOF
+          for N in ic_launcher ic_launcher_round; do
+          cat > $R/mipmap-anydpi-v26/$N.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          EOF
+          done
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
               <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
-              <application android:label="Fake Call" android:theme="@android:style/Theme.DeviceDefault.Light">
+              <application android:label="Fake Call"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:theme="@style/AppTheme">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
@@ -175,7 +212,9 @@ jobs:
           import android.app.PendingIntent;
           import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.content.res.ColorStateList;
           import android.database.Cursor;
+          import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
           import android.provider.ContactsContract;
           import android.text.InputType;
@@ -187,43 +226,80 @@ jobs:
           import android.widget.TextView;
           import android.widget.Toast;
           public class MainActivity extends Activity {
+              static final int BLACK = 0xFF000000, CARD = 0xFF121212, BORDER = 0xFF262626,
+                      WHITE = 0xFFFFFFFF, MUTED = 0xFF9E9E9E;
               EditText name, number, label, custom;
               CheckBox minimize;
               TextView status;
               SharedPreferences sp;
               int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+              GradientDrawable box() {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(CARD);
+                  g.setStroke(dp(1), BORDER);
+                  g.setCornerRadius(dp(10));
+                  return g;
+              }
               EditText field(LinearLayout root, String hint, String val, int type) {
                   EditText e = new EditText(this);
                   e.setHint(hint);
                   e.setText(val);
                   e.setInputType(type);
-                  root.addView(e);
+                  e.setTextColor(WHITE);
+                  e.setHintTextColor(MUTED);
+                  e.setBackground(box());
+                  e.setPadding(dp(12), dp(12), dp(12), dp(12));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                  lp.setMargins(0, dp(6), 0, dp(6));
+                  root.addView(e, lp);
                   return e;
+              }
+              Button btn(String text) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setAllCaps(false);
+                  b.setTextColor(WHITE);
+                  b.setBackground(box());
+                  b.setStateListAnimator(null);
+                  return b;
+              }
+              void addBtn(LinearLayout root, Button b) {
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                  lp.setMargins(0, dp(6), 0, dp(6));
+                  root.addView(b, lp);
               }
               @Override
               protected void onCreate(Bundle b) {
                   super.onCreate(b);
+                  getWindow().setStatusBarColor(BLACK);
+                  getWindow().setNavigationBarColor(BLACK);
                   sp = getSharedPreferences("p", MODE_PRIVATE);
                   ScrollView sv = new ScrollView(this);
+                  sv.setBackgroundColor(BLACK);
+                  sv.setFillViewport(true);
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(BLACK);
                   root.setPadding(dp(16), dp(32), dp(16), dp(16));
                   sv.addView(root);
                   name = field(root, "Caller name", sp.getString("name", ""), InputType.TYPE_CLASS_TEXT);
                   number = field(root, "Caller number", sp.getString("number", ""), InputType.TYPE_CLASS_PHONE);
-                  Button pick = new Button(this);
-                  pick.setText("Pick from contacts");
+                  Button pick = btn("Pick from contacts");
                   pick.setOnClickListener(v -> startActivityForResult(
                       new Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI), 1));
-                  root.addView(pick);
+                  addBtn(root, pick);
                   label = field(root, "Calling account label (e.g. SIM 1)", sp.getString("label", "SIM 1"), InputType.TYPE_CLASS_TEXT);
                   minimize = new CheckBox(this);
                   minimize.setText("Minimize app after scheduling");
+                  minimize.setTextColor(WHITE);
+                  minimize.setButtonTintList(ColorStateList.valueOf(WHITE));
                   minimize.setChecked(true);
                   root.addView(minimize);
                   TextView t = new TextView(this);
                   t.setText("Ring in:");
                   t.setTextSize(18);
+                  t.setTextColor(MUTED);
+                  t.setPadding(0, dp(12), 0, dp(4));
                   root.addView(t);
                   LinearLayout row = new LinearLayout(this);
                   row.setOrientation(LinearLayout.HORIZONTAL);
@@ -231,15 +307,15 @@ jobs:
                   int[] secs = {10, 30, 60, 180, 300};
                   for (int k = 0; k < 5; k++) {
                       final int s = secs[k];
-                      Button bt = new Button(this);
-                      bt.setText(names[k]);
+                      Button bt = btn(names[k]);
                       bt.setOnClickListener(v -> schedule(s));
-                      row.addView(bt, new LinearLayout.LayoutParams(0, -2, 1f));
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+                      lp.setMargins(dp(3), 0, dp(3), 0);
+                      row.addView(bt, lp);
                   }
                   root.addView(row);
                   custom = field(root, "Custom delay in seconds", "", InputType.TYPE_CLASS_NUMBER);
-                  Button cb = new Button(this);
-                  cb.setText("Start custom timer");
+                  Button cb = btn("Start custom timer");
                   cb.setOnClickListener(v -> {
                       try {
                           schedule(Long.parseLong(custom.getText().toString().trim()));
@@ -247,12 +323,12 @@ jobs:
                           Toast.makeText(this, "Enter seconds", Toast.LENGTH_SHORT).show();
                       }
                   });
-                  root.addView(cb);
+                  addBtn(root, cb);
                   status = new TextView(this);
+                  status.setTextColor(WHITE);
                   status.setPadding(0, dp(12), 0, dp(12));
                   root.addView(status);
-                  Button acc = new Button(this);
-                  acc.setText("Open calling account settings");
+                  Button acc = btn("Open calling account settings");
                   acc.setOnClickListener(v -> {
                       try {
                           startActivity(new Intent("android.telecom.action.CHANGE_PHONE_ACCOUNTS"));
@@ -260,7 +336,7 @@ jobs:
                           try { startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS)); } catch (Exception e2) { }
                       }
                   });
-                  root.addView(acc);
+                  addBtn(root, acc);
                   setContentView(sv);
               }
               @Override
@@ -308,11 +384,25 @@ jobs:
               }
           }
           EOF
-      - name: Build
-        run: gradle :app:assembleDebug --no-daemon
-      - name: Publish APK
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Make icons
         run: |
-          gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk \
-            --title "Fake Call build ${{ github.run_number }}" --notes "Download app-debug.apk and install it."
+          test -f icon.jpg || { echo "icon.jpg not found in repo root"; exit 1; }
+          python -m pip install pillow
+          cat > make_icons.py <<'EOF'
+          from PIL import Image, ImageDraw
+          import os
+          RES = "app/src/main/res"
+          SCALE = 0.66  # how big the picture is inside the adaptive icon
+          img = Image.open("icon.jpg").convert("RGB")
+          w, h = img.size
+          s = min(w, h)
+          left = (w - s) // 2
+          top = (h - s) // 2
+          sq = img.crop((left, top, left + s, top + s))
+          legacy = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+          adaptive = {"mdpi": 108, "hdpi": 162, "xhdpi": 216, "xxhdpi": 324, "xxxhdpi": 432}
+          for d, px in legacy.items():
+              out = RES + "/mipmap-" + d
+              os.makedirs(out, exist_ok=True)
+              ic = sq.resize((px, px), Image.LANCZOS)
+              ic.save(out + 
