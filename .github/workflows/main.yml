@@ -384,7 +384,7 @@ jobs:
               }
           }
           EOF
-      - name: Make icons
+                - name: Make icons
         run: |
           test -f icon.jpg || { echo "icon.jpg not found in repo root"; exit 1; }
           python -m pip install pillow
@@ -392,7 +392,7 @@ jobs:
           from PIL import Image, ImageDraw
           import os
           RES = "app/src/main/res"
-          SCALE = 0.66  # how big the picture is inside the adaptive icon
+          SCALE = 0.66
           img = Image.open("icon.jpg").convert("RGB")
           w, h = img.size
           s = min(w, h)
@@ -405,4 +405,29 @@ jobs:
               out = RES + "/mipmap-" + d
               os.makedirs(out, exist_ok=True)
               ic = sq.resize((px, px), Image.LANCZOS)
-              ic.save(out + 
+              ic.save(out + "/ic_launcher.png")
+              big = px * 4
+              mask = Image.new("L", (big, big), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, big - 1, big - 1), fill=255)
+              mask = mask.resize((px, px), Image.LANCZOS)
+              rd = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+              rd.paste(ic.convert("RGBA"), (0, 0), mask)
+              rd.save(out + "/ic_launcher_round.png")
+          for d, px in adaptive.items():
+              out = RES + "/mipmap-" + d
+              os.makedirs(out, exist_ok=True)
+              canvas = Image.new("RGB", (px, px), (0, 0, 0))
+              inner = int(px * SCALE)
+              ic = sq.resize((inner, inner), Image.LANCZOS)
+              canvas.paste(ic, ((px - inner) // 2, (px - inner) // 2))
+              canvas.save(out + "/ic_launcher_foreground.png")
+          EOF
+          python make_icons.py
+      - name: Build
+        run: gradle :app:assembleDebug --no-daemon
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk \
+            --title "Fake Call build ${{ github.run_number }}" --notes "Download app-debug.apk and install it."
